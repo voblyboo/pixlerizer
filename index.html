@@ -31,7 +31,7 @@
   <div class="app">
     <div class="panel">
       <h1>Pixel Palette Mapper</h1>
-      <div class="muted">Load an image, it will be resized &amp; pixel-mapped to the active palette. Default width: 256px (preserves aspect).</div>
+      <div class="muted">Load an image, it will be resized &amp; pixel-mapped to the active palette. Default width: 256px.</div>
 
       <label>Choose image</label>
       <input id="fileInput" type="file" accept="image/*">
@@ -42,8 +42,6 @@
         <button id="copyBtn">Copy to clipboard</button>
         <button id="resetBtn">Reset palette</button>
       </div>
-
-
 
       <label>Target width (pixels)</label>
       <div class="row">
@@ -57,7 +55,8 @@
       <div class="palette-edit">
         <input id="newColor" type="text" placeholder="#rrggbb or rrggbb">
         <button id="addColor">Add</button>
-        <button id="importBtn">Import (comma separated hex)</button>
+        <input id="paletteFile" type="file" accept=".ase,.gpl,.pal,.txt,.hex,.png,.jpg,.jpeg" style="display:none">
+        <button id="importBtn">Import Palette</button>
       </div>
 
       <label class="muted small">Tip: use the "Reset palette" button to restore the default palette.</label>
@@ -71,10 +70,7 @@
   </div>
 
   <script>
-    // Default palette (from user's provided image)
-    const defaultPalette = [
-      '#cacba1','#cba05b','#ae6947','#8c404a','#563345','#535262','#65787e','#8ea092'
-    ];
+    const defaultPalette = [ '#cacba1','#cba05b','#ae6947','#8c404a','#563345','#535262','#65787e','#8ea092' ];
 
     const fileInput = document.getElementById('fileInput');
     const processBtn = document.getElementById('processBtn');
@@ -85,6 +81,7 @@
     const newColor = document.getElementById('newColor');
     const addColor = document.getElementById('addColor');
     const importBtn = document.getElementById('importBtn');
+    const paletteFile = document.getElementById('paletteFile');
     const outCanvas = document.getElementById('outCanvas');
     const hiddenCanvas = document.getElementById('hiddenCanvas');
     const targetWidthInput = document.getElementById('targetWidth');
@@ -92,175 +89,142 @@
     let palette = defaultPalette.slice();
     let loadedImage = null;
 
-    function hexToRgb(hex){
-      hex = hex.replace('#','');
-      if(hex.length === 3) hex = hex.split('').map(c=>c+c).join('');
-      const v = parseInt(hex,16);
-      return [(v>>16)&255, (v>>8)&255, v&255];
-    }
-    function rgbToHex([r,g,b]){
-      return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join('');
-    }
+    function hexToRgb(hex){ hex = hex.replace('#',''); if(hex.length===3) hex=hex.split('').map(c=>c+c).join(''); const v=parseInt(hex,16); return [(v>>16)&255,(v>>8)&255,v&255]; }
+    function rgbToHex([r,g,b]){ return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 
-    function renderPalette(){
-      paletteDiv.innerHTML='';
-      palette.forEach((hex,idx)=>{
-        const sw = document.createElement('div');
-        sw.className='swatch';
-        sw.style.background = hex;
-        sw.title = hex;
-        // click to remove
-        sw.addEventListener('click', (e)=>{
-          if(confirm('Remove '+hex+' from palette?')){
-            palette.splice(idx,1);
-            renderPalette();
-          }
-        });
-        paletteDiv.appendChild(sw);
-      });
-    }
+    function renderPalette(){ paletteDiv.innerHTML=''; palette.forEach((hex,idx)=>{ const sw=document.createElement('div'); sw.className='swatch'; sw.style.background=hex; sw.title=hex; sw.addEventListener('click',()=>{ if(confirm('Remove '+hex+' from palette?')){ palette.splice(idx,1); renderPalette(); }}); paletteDiv.appendChild(sw); }); }
 
     function clamp(v,min,max){return Math.max(min,Math.min(max,v));}
 
-    // nearest color by Euclidean distance in RGB
-    function findNearestColor(rgb){
-      let bestIndex=0; let bestDist=Infinity;
+    function findTwoNearestColors(rgb){
+      let best=[Infinity,-1], second=[Infinity,-1];
       for(let i=0;i<palette.length;i++){
-        const p = hexToRgb(palette[i]);
-        const dr = rgb[0]-p[0];
-        const dg = rgb[1]-p[1];
-        const db = rgb[2]-p[2];
-        const d = dr*dr + dg*dg + db*db;
-        if(d < bestDist){ bestDist = d; bestIndex = i; }
+        const p=hexToRgb(palette[i]);
+        const dr=rgb[0]-p[0], dg=rgb[1]-p[1], db=rgb[2]-p[2];
+        const d=dr*dr+dg*dg+db*db;
+        if(d<best[0]){ second=best; best=[d,i]; }
+        else if(d<second[0]){ second=[d,i]; }
       }
-      return hexToRgb(palette[bestIndex]);
+      return [hexToRgb(palette[best[1]]), hexToRgb(palette[second[1]]), Math.sqrt(second[0]-best[0])];
     }
 
     function processImage(){
       if(!loadedImage) return alert('Please load an image first');
-      const targetWidth = clamp(parseInt(targetWidthInput.value)||256, 1, 4096);
+      const targetWidth=clamp(parseInt(targetWidthInput.value)||256,1,4096);
+      const aspect=loadedImage.height/loadedImage.width;
+      const targetHeight=Math.max(1,Math.round(targetWidth*aspect));
+      const hCtx=hiddenCanvas.getContext('2d');
+      hiddenCanvas.width=targetWidth;
+      hiddenCanvas.height=targetHeight;
+      hCtx.imageSmoothingEnabled=false;
+      hCtx.clearRect(0,0,hiddenCanvas.width,hiddenCanvas.height);
+      hCtx.drawImage(loadedImage,0,0,hiddenCanvas.width,hiddenCanvas.height);
 
-      // compute target height preserving aspect
-      const aspect = loadedImage.height / loadedImage.width;
-      const targetHeight = Math.max(1, Math.round(targetWidth * aspect));
+      const imgData=hCtx.getImageData(0,0,hiddenCanvas.width,hiddenCanvas.height);
+      const data=imgData.data;
 
-      // Draw original onto hidden canvas at target size (nearest neighbour)
-      const hCtx = hiddenCanvas.getContext('2d');
-      hiddenCanvas.width = targetWidth;
-      hiddenCanvas.height = targetHeight;
-      // disable smoothing for crisp pixels
-      hCtx.imageSmoothingEnabled = false;
-      hCtx.clearRect(0,0,hiddenCanvas.width, hiddenCanvas.height);
-      hCtx.drawImage(loadedImage, 0, 0, hiddenCanvas.width, hiddenCanvas.height);
+      const ditherPattern=[
+        [1,0],
+        [0,1],
+      ];
 
-      // read pixels and map to palette
-      const imgData = hCtx.getImageData(0,0,hiddenCanvas.width, hiddenCanvas.height);
-      const data = imgData.data;
-      for(let i=0;i<data.length;i+=4){
-        const rgb = [data[i], data[i+1], data[i+2]];
-        const nearest = findNearestColor(rgb);
-        data[i] = nearest[0]; data[i+1] = nearest[1]; data[i+2] = nearest[2];
-        // keep alpha as-is
+      for(let y=0;y<hiddenCanvas.height;y++){
+        for(let x=0;x<hiddenCanvas.width;x++){
+          const i=(y*hiddenCanvas.width+x)*4;
+          const rgb=[data[i],data[i+1],data[i+2]];
+          const [c1,c2,delta]=findTwoNearestColors(rgb);
+          let chosen;
+          if(delta<40){
+            const patternVal=ditherPattern[y%2][x%2];
+            chosen=patternVal?c1:c2;
+          } else {
+            chosen=c1;
+          }
+          data[i]=chosen[0];
+          data[i+1]=chosen[1];
+          data[i+2]=chosen[2];
+        }
       }
-      // put back
-      hCtx.putImageData(imgData, 0, 0);
 
-      // copy to output canvas but scaled for preview using CSS scaling while keeping pixelated rendering
-      const scale = 1
-
-      outCanvas.width = hiddenCanvas.width * scale;
-      outCanvas.height = hiddenCanvas.height * scale;
-      const oCtx = outCanvas.getContext('2d');
-      oCtx.imageSmoothingEnabled = false;
-      oCtx.clearRect(0,0,outCanvas.width,outCanvas.height);
-      // draw the small canvas scaled up
-      oCtx.drawImage(hiddenCanvas, 0, 0, outCanvas.width, outCanvas.height);
+      hCtx.putImageData(imgData,0,0);
+      outCanvas.height=targetWidth*aspect;
+      const oCtx=outCanvas.getContext('2d');
+      oCtx.imageSmoothingEnabled=false;
+      
+      oCtx.clearRect(0,0,outCanvas.width,targetWidth*aspect);
+      oCtx.drawImage(hiddenCanvas,0,0,outCanvas.width,outCanvas.height);
     }
 
-    // file handling
-    fileInput.addEventListener('change', async (e)=>{
-      const f = e.target.files && e.target.files[0];
-      if(!f) return;
-      const url = URL.createObjectURL(f);
-      const img = new Image();
-      img.onload = ()=>{
-        // if larger than target, scale down; if smaller, we still process but width preserved as targetWidth
-        loadedImage = img;
-        // automatically process once loaded
-        processImage();
-        URL.revokeObjectURL(url);
-      }
-      img.src = url;
+    fileInput.addEventListener('change',async e=>{ const f=e.target.files&&e.target.files[0]; if(!f)return; const url=URL.createObjectURL(f); const img=new Image(); img.onload=()=>{ loadedImage=img; processImage(); URL.revokeObjectURL(url); }; img.src=url; });
+
+    processBtn.addEventListener('click',()=>{ if(!loadedImage) return alert('Please load an image first'); processImage(); });
+
+    downloadBtn.addEventListener('click',()=>{ hiddenCanvas.toBlob(blob=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='pixel-mapped.png'; document.body.appendChild(a); a.click(); a.remove(); }); });
+
+    copyBtn.addEventListener('click',async()=>{ try{ const blob=await new Promise(res=>hiddenCanvas.toBlob(res,'image/png')); const item=new ClipboardItem({'image/png':blob}); await navigator.clipboard.write([item]); alert('Image copied to clipboard'); }catch(err){ console.error(err); alert('Copy failed — your browser may not support copying images to clipboard. You can download instead.'); } });
+
+    resetBtn.addEventListener('click',()=>{ palette=defaultPalette.slice(); renderPalette(); });
+
+    addColor.addEventListener('click',()=>{ let v=newColor.value.trim(); if(!v) return; if(!v.startsWith('#')) v='#'+v; if(!/^#?[0-9a-fA-F]{3}$/.test(v)&&!/^#?[0-9a-fA-F]{6}$/.test(v)) return alert('Enter hex like #rrggbb'); if(!v.startsWith('#')) v='#'+v; palette.push(v); newColor.value=''; renderPalette(); });
+
+    importBtn.addEventListener('click',()=>{ paletteFile.click(); });
+
+    paletteFile.addEventListener('change',async e=>{
+      const file=e.target.files[0];
+      if(!file) return;
+      const ext=file.name.split('.').pop().toLowerCase();
+      const reader=new FileReader();
+
+      reader.onload=async ev=>{
+        const text=ev.target.result;
+        let newPalette=[];
+
+        try {
+          if(['txt','hex','pal','gpl'].includes(ext)){
+            const lines=text.split(/\r?\n/);
+            for(const line of lines){
+              const match=line.match(/#?[0-9a-fA-F]{6}/);
+              if(match) newPalette.push(match[0].startsWith('#')?match[0]:'#'+match[0]);
+            }
+          } else if(['png','jpg','jpeg'].includes(ext)){
+            const img=new Image();
+            img.src=URL.createObjectURL(file);
+            await img.decode();
+            const c=document.createElement('canvas');
+            const ctx=c.getContext('2d');
+            c.width=img.width; c.height=img.height;
+            ctx.drawImage(img,0,0);
+            const imgData=ctx.getImageData(0,0,img.width,img.height).data;
+            const colors=new Set();
+            for(let i=0;i<imgData.length;i+=4){
+              const r=imgData[i],g=imgData[i+1],b=imgData[i+2];
+              colors.add(rgbToHex([r,g,b]));
+            }
+            newPalette=Array.from(colors);
+          } else if(ext==='ase') {
+            alert('ASE palette parsing not implemented yet');
+          } else {
+            alert('Unsupported palette format');
+            return;
+          }
+        } catch(err){
+          alert('Failed to parse palette file');
+          console.error(err);
+          return;
+        }
+
+        if(newPalette.length){
+          palette=newPalette;
+          renderPalette();
+        } else {
+          alert('No colors found in palette file');
+        }
+      };
+
+      if(['png','jpg','jpeg'].includes(ext)) reader.readAsArrayBuffer(file); else reader.readAsText(file);
     });
 
-    processBtn.addEventListener('click', ()=>{
-      if(!loadedImage) return alert('Please load an image first');
-      processImage();
-    });
-
-    downloadBtn.addEventListener('click', ()=>{
-      // export the hiddenCanvas (the palette-mapped image) at its native size
-      hiddenCanvas.toBlob((blob)=>{
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'pixel-mapped.png';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      });
-    });
-
-    copyBtn.addEventListener('click', async ()=>{
-      try{
-        const blob = await new Promise(res=> hiddenCanvas.toBlob(res, 'image/png'));
-        // Clipboard API with images
-        const item = new ClipboardItem({'image/png': blob});
-        await navigator.clipboard.write([item]);
-        alert('Image copied to clipboard');
-      }catch(err){
-        console.error(err);
-        alert('Copy failed — your browser may not support copying images to clipboard. You can download instead.');
-      }
-    });
-
-    resetBtn.addEventListener('click', ()=>{ palette = defaultPalette.slice(); renderPalette(); });
-
-    addColor.addEventListener('click', ()=>{
-      let v = newColor.value.trim();
-      if(!v) return;
-      if(!v.startsWith('#')) v = '#'+v;
-      // basic validation
-      if(!/^#?[0-9a-fA-F]{3}$/.test(v) && !/^#?[0-9a-fA-F]{6}$/.test(v)) return alert('Enter hex like #rrggbb');
-      if(!v.startsWith('#')) v = '#'+v;
-      palette.push(v);
-      newColor.value=''; renderPalette();
-    });
-
-    importBtn.addEventListener('click', ()=>{
-      const txt = prompt('Paste comma-separated hex colors (e.g. #ff0000,#00ff00)');
-      if(!txt) return;
-      const parts = txt.split(',').map(s=>s.trim()).filter(Boolean);
-      const valid = parts.filter(p=>/^#?[0-9a-fA-F]{3}$/.test(p) || /^#?[0-9a-fA-F]{6}$/.test(p)).map(p=>p.startsWith('#')?p:'#'+p);
-      if(valid.length===0) return alert('No valid hex colors found');
-      palette = valid; renderPalette();
-    });
-
-
-    targetWidthInput.addEventListener('change', ()=>{ if(hiddenCanvas.width>0) processImage(); });
-
-    // initialize
     renderPalette();
-
-    // Accessibility: allow drop
-    window.addEventListener('dragover', e=>{ e.preventDefault(); });
-    window.addEventListener('drop', e=>{
-      e.preventDefault();
-      const f = e.dataTransfer.files && e.dataTransfer.files[0];
-      if(!f) return;
-      fileInput.files = e.dataTransfer.files;
-      const evt = new Event('change'); fileInput.dispatchEvent(evt);
-    });
-
   </script>
 </body>
 </html>
