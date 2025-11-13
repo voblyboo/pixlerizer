@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pixel Palette Mapper</title>
+  <style>
+    :root{ --bg:#0b0f14; --panel:#0f1720; --muted:#93a3b4; --accent:#ff5ca8; }
+    body{ font-family: Inter, system-ui, Arial; background: radial-gradient(1000px 600px at 10% 10%, #071018 0%, var(--bg) 30%); color:#e6eef6; margin:0; min-height:100vh; display:flex; align-items:flex-start; justify-content:center; padding:32px; }
+    .app{ width:100%; max-width:1000px; display:grid; grid-template-columns: 360px 1fr; gap:20px; }
+    .panel{ background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); border-radius:12px; padding:16px; box-shadow: 0 6px 20px rgba(2,6,23,0.6); border:1px solid rgba(255,255,255,0.03); }
+    h1{ margin:0 0 8px 0; font-size:18px }
+    label{ display:block; font-size:12px; color:var(--muted); margin-top:12px }
+    input[type=file]{ width:100% }
+    .controls{ display:flex; gap:8px; margin-top:12px; flex-wrap:wrap }
+    button{ background:var(--panel); color:inherit; border:1px solid rgba(255,255,255,0.03); padding:8px 10px; border-radius:8px; cursor:pointer }
+    canvas{ width:100%; background: #0b0f14; display:block; border-radius:8px; image-rendering: pixelated; }
+    .preview-wrap{ display:flex; flex-direction:column; gap:12px }
+    .palette{ display:flex; gap:8px; flex-wrap:wrap; margin-top:8px }
+    .swatch{ width:40px; height:40px; border-radius:6px; border:2px solid rgb(255, 255, 255); display:flex; align-items:center; justify-content:center; font-size:11px }
+        .swatch:hover{ width:40px; height:40px; border-radius:6px; border:2px solid rgb(0, 0, 0); display:flex; align-items:center; justify-content:center; font-size:11px }
+
+    .palette-edit{ display:flex; gap:8px; margin-top:8px; align-items:center }
+    input[type=text]{ padding:8px; border-radius:8px; background:transparent; border:1px solid rgba(255,255,255,0.04); color:inherit }
+    .muted{ color:var(--muted); font-size:13px }
+    .row{ display:flex; gap:8px; align-items:center }
+    .small{ font-size:12px }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="panel">
+      <h1>Pixel Palette Mapper</h1>
+      <div class="muted">Load an image, it will be resized &amp; pixel-mapped to the active palette. Default width: 256px (preserves aspect).</div>
+
+      <label>Choose image</label>
+      <input id="fileInput" type="file" accept="image/*">
+
+      <div class="controls">
+        <button id="processBtn">Process</button>
+        <button id="downloadBtn">Download PNG</button>
+        <button id="copyBtn">Copy to clipboard</button>
+        <button id="resetBtn">Reset palette</button>
+      </div>
+
+
+
+      <label>Target width (pixels)</label>
+      <div class="row">
+        <input id="targetWidth" type="number" min="1" value="256">
+        <div class="muted small">(aspect ratio preserved)</div>
+      </div>
+
+      <label>Palette</label>
+      <div id="palette" class="palette" aria-hidden="false"></div>
+
+      <div class="palette-edit">
+        <input id="newColor" type="text" placeholder="#rrggbb or rrggbb">
+        <button id="addColor">Add</button>
+        <button id="importBtn">Import (comma separated hex)</button>
+      </div>
+
+      <label class="muted small">Tip: use the "Reset palette" button to restore the default palette.</label>
+    </div>
+
+    <div class="panel preview-wrap">
+      <h1>Output preview</h1>
+      <canvas id="outCanvas" width="256" height="128" style="background:#0b0f14"></canvas>
+      <canvas id="hiddenCanvas" style="display:none"></canvas>
+    </div>
+  </div>
+
+  <script>
+    // Default palette (from user's provided image)
+    const defaultPalette = [
+      '#cacba1','#cba05b','#ae6947','#8c404a','#563345','#535262','#65787e','#8ea092'
+    ];
+
+    const fileInput = document.getElementById('fileInput');
+    const processBtn = document.getElementById('processBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const copyBtn = document.getElementById('copyBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const paletteDiv = document.getElementById('palette');
+    const newColor = document.getElementById('newColor');
+    const addColor = document.getElementById('addColor');
+    const importBtn = document.getElementById('importBtn');
+    const outCanvas = document.getElementById('outCanvas');
+    const hiddenCanvas = document.getElementById('hiddenCanvas');
+    const targetWidthInput = document.getElementById('targetWidth');
+
+    let palette = defaultPalette.slice();
+    let loadedImage = null;
+
+    function hexToRgb(hex){
+      hex = hex.replace('#','');
+      if(hex.length === 3) hex = hex.split('').map(c=>c+c).join('');
+      const v = parseInt(hex,16);
+      return [(v>>16)&255, (v>>8)&255, v&255];
+    }
+    function rgbToHex([r,g,b]){
+      return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join('');
+    }
+
+    function renderPalette(){
+      paletteDiv.innerHTML='';
+      palette.forEach((hex,idx)=>{
+        const sw = document.createElement('div');
+        sw.className='swatch';
+        sw.style.background = hex;
+        sw.title = hex;
+        // click to remove
+        sw.addEventListener('click', (e)=>{
+          if(confirm('Remove '+hex+' from palette?')){
+            palette.splice(idx,1);
+            renderPalette();
+          }
+        });
+        paletteDiv.appendChild(sw);
+      });
+    }
+
+    function clamp(v,min,max){return Math.max(min,Math.min(max,v));}
+
+    // nearest color by Euclidean distance in RGB
+    function findNearestColor(rgb){
+      let bestIndex=0; let bestDist=Infinity;
+      for(let i=0;i<palette.length;i++){
+        const p = hexToRgb(palette[i]);
+        const dr = rgb[0]-p[0];
+        const dg = rgb[1]-p[1];
+        const db = rgb[2]-p[2];
+        const d = dr*dr + dg*dg + db*db;
+        if(d < bestDist){ bestDist = d; bestIndex = i; }
+      }
+      return hexToRgb(palette[bestIndex]);
+    }
+
+    function processImage(){
+      if(!loadedImage) return alert('Please load an image first');
+      const targetWidth = clamp(parseInt(targetWidthInput.value)||256, 1, 4096);
+
+      // compute target height preserving aspect
+      const aspect = loadedImage.height / loadedImage.width;
+      const targetHeight = Math.max(1, Math.round(targetWidth * aspect));
+
+      // Draw original onto hidden canvas at target size (nearest neighbour)
+      const hCtx = hiddenCanvas.getContext('2d');
+      hiddenCanvas.width = targetWidth;
+      hiddenCanvas.height = targetHeight;
+      // disable smoothing for crisp pixels
+      hCtx.imageSmoothingEnabled = false;
+      hCtx.clearRect(0,0,hiddenCanvas.width, hiddenCanvas.height);
+      hCtx.drawImage(loadedImage, 0, 0, hiddenCanvas.width, hiddenCanvas.height);
+
+      // read pixels and map to palette
+      const imgData = hCtx.getImageData(0,0,hiddenCanvas.width, hiddenCanvas.height);
+      const data = imgData.data;
+      for(let i=0;i<data.length;i+=4){
+        const rgb = [data[i], data[i+1], data[i+2]];
+        const nearest = findNearestColor(rgb);
+        data[i] = nearest[0]; data[i+1] = nearest[1]; data[i+2] = nearest[2];
+        // keep alpha as-is
+      }
+      // put back
+      hCtx.putImageData(imgData, 0, 0);
+
+      // copy to output canvas but scaled for preview using CSS scaling while keeping pixelated rendering
+      const scale = 1
+
+      outCanvas.width = hiddenCanvas.width * scale;
+      outCanvas.height = hiddenCanvas.height * scale;
+      const oCtx = outCanvas.getContext('2d');
+      oCtx.imageSmoothingEnabled = false;
+      oCtx.clearRect(0,0,outCanvas.width,outCanvas.height);
+      // draw the small canvas scaled up
+      oCtx.drawImage(hiddenCanvas, 0, 0, outCanvas.width, outCanvas.height);
+    }
+
+    // file handling
+    fileInput.addEventListener('change', async (e)=>{
+      const f = e.target.files && e.target.files[0];
+      if(!f) return;
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = ()=>{
+        // if larger than target, scale down; if smaller, we still process but width preserved as targetWidth
+        loadedImage = img;
+        // automatically process once loaded
+        processImage();
+        URL.revokeObjectURL(url);
+      }
+      img.src = url;
+    });
+
+    processBtn.addEventListener('click', ()=>{
+      if(!loadedImage) return alert('Please load an image first');
+      processImage();
+    });
+
+    downloadBtn.addEventListener('click', ()=>{
+      // export the hiddenCanvas (the palette-mapped image) at its native size
+      hiddenCanvas.toBlob((blob)=>{
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'pixel-mapped.png';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      });
+    });
+
+    copyBtn.addEventListener('click', async ()=>{
+      try{
+        const blob = await new Promise(res=> hiddenCanvas.toBlob(res, 'image/png'));
+        // Clipboard API with images
+        const item = new ClipboardItem({'image/png': blob});
+        await navigator.clipboard.write([item]);
+        alert('Image copied to clipboard');
+      }catch(err){
+        console.error(err);
+        alert('Copy failed — your browser may not support copying images to clipboard. You can download instead.');
+      }
+    });
+
+    resetBtn.addEventListener('click', ()=>{ palette = defaultPalette.slice(); renderPalette(); });
+
+    addColor.addEventListener('click', ()=>{
+      let v = newColor.value.trim();
+      if(!v) return;
+      if(!v.startsWith('#')) v = '#'+v;
+      // basic validation
+      if(!/^#?[0-9a-fA-F]{3}$/.test(v) && !/^#?[0-9a-fA-F]{6}$/.test(v)) return alert('Enter hex like #rrggbb');
+      if(!v.startsWith('#')) v = '#'+v;
+      palette.push(v);
+      newColor.value=''; renderPalette();
+    });
+
+    importBtn.addEventListener('click', ()=>{
+      const txt = prompt('Paste comma-separated hex colors (e.g. #ff0000,#00ff00)');
+      if(!txt) return;
+      const parts = txt.split(',').map(s=>s.trim()).filter(Boolean);
+      const valid = parts.filter(p=>/^#?[0-9a-fA-F]{3}$/.test(p) || /^#?[0-9a-fA-F]{6}$/.test(p)).map(p=>p.startsWith('#')?p:'#'+p);
+      if(valid.length===0) return alert('No valid hex colors found');
+      palette = valid; renderPalette();
+    });
+
+
+    targetWidthInput.addEventListener('change', ()=>{ if(hiddenCanvas.width>0) processImage(); });
+
+    // initialize
+    renderPalette();
+
+    // Accessibility: allow drop
+    window.addEventListener('dragover', e=>{ e.preventDefault(); });
+    window.addEventListener('drop', e=>{
+      e.preventDefault();
+      const f = e.dataTransfer.files && e.dataTransfer.files[0];
+      if(!f) return;
+      fileInput.files = e.dataTransfer.files;
+      const evt = new Event('change'); fileInput.dispatchEvent(evt);
+    });
+
+  </script>
+</body>
+</html>
